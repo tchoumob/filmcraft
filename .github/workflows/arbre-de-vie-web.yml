@@ -1,0 +1,65 @@
+# Version navigateur de FilmCraft pour l'application Arbre de Vie.
+#
+# Même code que la version officielle (branche main), avec un seul correctif : en
+# wasm, craft-video est construit sans ses pools de fils (« threads »), ce qui
+# rend à nouveau possible l'export H.264 (MP4) dans le navigateur
+# (« cannot build the 1-thread pool » avec la version officielle).
+#
+# Lancement : à chaque envoi sur la branche arbre-de-vie/web-mp4, ou à la main
+# (onglet Actions › « Arbre de Vie : FilmCraft web » › Run workflow).
+# Résultat : une publication (release) « arbre-de-vie-web.N » qui contient
+# filmcraft-web-<version>.zip et son empreinte SHA-256.
+name: "Arbre de Vie : FilmCraft web"
+
+on:
+  push:
+    branches: [arbre-de-vie/web-mp4]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: arbre-de-vie-web
+  cancel-in-progress: true
+
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust stable et la cible wasm
+        run: |
+          rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown
+          rustup default stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: arbre-de-vie-web
+
+      - name: wasm-bindgen (version exacte du projet) et binaryen
+        run: |
+          V="$(sed -n 's/^const WASM_BINDGEN: &str = "\(.*\)";$/\1/p' xtask/src/main.rs)"
+          cargo install wasm-bindgen-cli --version "$V" --locked
+          sudo apt-get update -q && sudo apt-get install -y -q binaryen zip
+
+      - name: Construire et empaqueter la version navigateur
+        env:
+          CI: "1"
+          DIST: ${{ github.workspace }}/dist
+        run: |
+          mkdir -p "$DIST"
+          bash packaging/web/package.sh
+          cd "$DIST" && sha256sum filmcraft-web-*.zip | tee SHA256SUMS.txt
+
+      - name: Publier
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="arbre-de-vie-web.${{ github.run_number }}"
+          gh release create "$TAG" dist/filmcraft-web-*.zip dist/SHA256SUMS.txt \
+            --target "${{ github.sha }}" --prerelease \
+            --title "FilmCraft web pour Arbre de Vie (${{ github.run_number }})" \
+            --notes "Code officiel (main) + export MP4 (H.264) réparé dans le navigateur : craft-video sans pools de fils en wasm. Empreinte dans SHA256SUMS.txt."
